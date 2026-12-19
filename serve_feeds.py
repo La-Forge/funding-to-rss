@@ -1,4 +1,3 @@
-import unicodedata
 import xml.etree.ElementTree as ET
 
 import uvicorn
@@ -7,6 +6,7 @@ from fastapi.requests import Request
 from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
 
+from feed_search import QuerySyntaxError, compile_query, normalize, strip_accents  # noqa: F401
 from scrappers.BpifranceScrapper import FEED_PATH as BPI_FEED_PATH
 from scrappers.GniusScrapper import FEED_PATH as GNIUS_FEED_PATH
 from scrappers.IleDeFranceScrapper import FEED_PATH as IDF_FEED_PATH
@@ -24,11 +24,20 @@ async def read_root(request: Request):
 def get_feed(feed_content, q: str | None = None):
     if feed_content is None:
         return Response(status_code=500, content="Internal Server Error: Could not read RSS feed")
-    if q:
+    if q and q.strip():
         try:
             feed_content = filter_feed_content(feed_content, q)
+        except QuerySyntaxError as e:
+            # Never answer an invalid query with an (empty or unfiltered) feed.
+            return Response(
+                status_code=400,
+                content=f"Invalid search query: {e}",
+                media_type="text/plain",
+                headers={"Content-Type": "text/plain; charset=utf-8"},
+            )
         except Exception as e:
             print(f"Filter error: {e}")
+            return Response(status_code=500, content="Internal Server Error: Could not filter feed")
     headers = {"Content-Type": "application/rss+xml; charset=utf-8"}
     return Response(content=feed_content, media_type="application/rss+xml", headers=headers)
 
@@ -79,89 +88,64 @@ def get_rss_feed_content(file_path):
 
 
 ATOM_NS = "{http://www.w3.org/2005/Atom}"
+ET.register_namespace("", "http://www.w3.org/2005/Atom")
+ET.register_namespace("content", "http://purl.org/rss/1.0/modules/content/")
 
 
-def _strip_accents(text: str | None) -> str:
-    if not text:
-        return ""
-    # Normalize and remove diacritics for accent-insensitive search
-    nfkd = unicodedata.normalize("NFKD", text)
-    return "".join([c for c in nfkd if not unicodedata.combining(c)])
+_strip_accents = strip_accents
+_normalize = normalize
 
 
-def _normalize(text: str) -> str:
-    return _strip_accents(text).lower()
-
-
-def _tokenize_query(q: str) -> list[str]:
-    # Intentional: strip the *set* of surrounding quote characters (" ' \).
-    quote_chars = "\"'\\"
-    return [
-        w.strip(quote_chars)
-        for w in q.split()
-        if w.strip()  # noqa: B005
-    ]
-
-
-def _entry_text_atom(entry: ET.Element) -> str:
-    title_el = entry.find(ATOM_NS + "title")
-    content_el = entry.find(ATOM_NS + "content")
-    summary_el = entry.find(ATOM_NS + "summary")
+def _texts(parent: ET.Element, tags: tuple[str, ...]) -> str:
     parts = []
-    for el in (title_el, content_el, summary_el):
-        if el is not None and el.text:
-            parts.append(el.text)
+    for tag in tags:
+        el = parent.find(tag)
+        if el is not None:
+            # itertext also covers markup nested in an XHTML/HTML content element.
+            parts.append("".join(el.itertext()))
     return " \n ".join(parts)
 
 
-def _entry_text_rss(item: ET.Element) -> str:
-    title_el = item.find("title")
-    desc_el = item.find("description")
-    content_encoded_el = item.find("{http://purl.org/rss/1.0/modules/content/}encoded")
-    parts = []
-    for el in (title_el, desc_el, content_encoded_el):
-        if el is not None and el.text:
-            parts.append(el.text)
-    return " \n ".join(parts)
+def _entry_fields_atom(entry: ET.Element) -> tuple[str, str]:
+    return (
+        _texts(entry, (ATOM_NS + "title",)),
+        _texts(entry, (ATOM_NS + "summary", ATOM_NS + "content")),
+    )
 
 
-def _matches_all_words(haystack: str, words: list[str]) -> bool:
-    norm_hay = _normalize(haystack)
-    return all(_normalize(w) in norm_hay for w in words)
+def _entry_fields_rss(item: ET.Element) -> tuple[str, str]:
+    return (
+        _texts(item, ("title",)),
+        _texts(item, ("description", "{http://purl.org/rss/1.0/modules/content/}encoded")),
+    )
 
 
 def filter_feed_content(feed_xml: str, q: str) -> str:
-    if not q:
+    """Keep only the entries matching ``q`` (syntax: see ``feed_search``).
+
+    Entries are removed from the original tree, never rewritten, so their ids stay stable
+    from one query to the next. A feed with no match is still a valid feed, with 0 entries.
+    Raises ``QuerySyntaxError`` for an invalid query.
+    """
+    if not q or not q.strip():
         return feed_xml
 
-    words = _tokenize_query(q)
-    if not words:
-        return feed_xml
-
+    match = compile_query(q)  # parse first: an invalid query must fail even on an empty feed
     root = ET.fromstring(feed_xml)
 
     is_atom = root.tag.endswith("feed") and root.tag.startswith("{")
-
     if is_atom:
-        entries = list(root.findall(ATOM_NS + "entry"))
-        for entry in entries:
-            text = _entry_text_atom(entry)
-            if not _matches_all_words(text, words):
+        for entry in list(root.findall(ATOM_NS + "entry")):
+            if not match(*_entry_fields_atom(entry)):
                 root.remove(entry)
-        if not root.findall(ATOM_NS + "entry"):
-            return ""
     else:
         channel = root.find("channel")
         if channel is not None:
-            items = list(channel.findall("item"))
-            for item in items:
-                text = _entry_text_rss(item)
-                if not _matches_all_words(text, words):
+            for item in list(channel.findall("item")):
+                if not match(*_entry_fields_rss(item)):
                     channel.remove(item)
-            if not channel.findall("item"):
-                return ""
 
-    return ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode")
 
 
 if __name__ == "__main__":
