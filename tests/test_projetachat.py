@@ -87,3 +87,33 @@ def test_entity_name_none_and_error(monkeypatch):
 
     monkeypatch.setattr(mod.requests, "get", lambda url, timeout=6: FailingResponse())
     assert s.get_entity_name_from_siren("111111111") is None
+
+
+def test_scrap_pages_uses_uncapped_export_sorted_newest_first(monkeypatch):
+    calls = []
+
+    class Resp:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.payload
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append((url, params))
+        if url.endswith("/exports/json"):
+            return Resp([{"libelle": f"p{i}", "code": str(i)} for i in range(10072)])
+        return Resp({"total_count": 10072})
+
+    monkeypatch.setattr(mod.requests, "get", fake_get)
+    s = ProjetsAchatScrapper()
+    monkeypatch.setattr(s, "get_entity_name_from_siren", lambda siren: None)
+    articles = s.scrapPages()
+    assert len(articles) == 10072  # beyond the 10 000 pagination ceiling
+    assert s.expected_count == 10072
+    export_url, params = calls[0]
+    assert export_url.endswith("/exports/json")
+    assert params["order_by"] == "date_previsionnelle_de_publication desc"

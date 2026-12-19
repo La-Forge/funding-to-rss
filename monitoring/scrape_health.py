@@ -111,6 +111,23 @@ def evaluate_metric(source: str, count: int, previous: int | None, config: dict)
     return alerts
 
 
+def evaluate_coverage(source: str, count: int, expected: int | None) -> list[dict]:
+    """Alert when a scraper returns fewer items than the source announces.
+
+    Catches silent truncation (pagination ceilings, early stops) that the
+    count-based rules cannot see because the count stays stable.
+    """
+    if not expected or count >= expected:
+        return []
+    return [
+        {
+            "source": source,
+            "level": "critical",
+            "message": f"incomplete scrape: {count} items fetched, source announces {expected}",
+        }
+    ]
+
+
 def scrape_source(source: str, verbose: bool = False) -> dict:
     """Perform a live scrape and return metrics for one source."""
     scraper = SCRAPER_FACTORIES[source]()
@@ -122,6 +139,8 @@ def scrape_source(source: str, verbose: bool = False) -> dict:
         "count": len(posts),
         "complete_count": len(complete),
         "completeness_ratio": round(len(complete) / len(posts), 4) if posts else 0.0,
+        # Size announced by the source itself, when the scraper knows it.
+        "expected_count": getattr(scraper, "expected_count", None),
     }
 
 
@@ -176,6 +195,9 @@ def run(
         previous = last_count_for_source(history, source)
         report["sources"][source] = metric
         report["alerts"].extend(evaluate_metric(source, metric["count"], previous, config))
+        report["alerts"].extend(
+            evaluate_coverage(source, metric["count"], metric.get("expected_count"))
+        )
         new_entries.append({"source": source, "run_at": metric["run_at"], "count": metric["count"]})
 
     history = trim_history(history + new_entries)

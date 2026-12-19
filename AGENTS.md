@@ -5,7 +5,7 @@ making changes — it captures gotchas that are easy to trip on and that cost ti
 
 ## What this project is
 
-`bpi-to-rss` scrapes French public-funding sources and republishes them as Atom
+`funding-to-rss` scrapes French public-funding sources and republishes them as Atom
 feeds served by a FastAPI app. Pipeline: `scrappers/*` -> feedgen Atom XML ->
 `feeds/*.xml` (gitignored) -> `serve_feeds.py` (FastAPI, adds `?q=` search).
 
@@ -117,7 +117,7 @@ uv run python -m uvicorn serve_feeds:app --port 8971 &  # then curl /
   runs `monitoring/scrape_health.py`, persists history as a GitHub artifact
   (external store, not git), opens an issue on alert.
 - `.github/workflows/deploy.yml` — on PR merge to main: build/push Docker image
-  (`ghcr.io/la-forge/bpi-to-rss`), SSH deploy to server, mount `./feeds`.
+  (`ghcr.io/la-forge/funding-to-rss`), SSH deploy to server, mount `./feeds`.
 
 ## Editor / file-editing tips
 

@@ -1,3 +1,5 @@
+import datetime
+import xml.etree.ElementTree as ET
 from html import unescape
 
 import dateparser
@@ -7,86 +9,103 @@ from bs4 import BeautifulSoup
 from scrappers.WebScrapper import WebScrapper
 
 FEED_PATH = "feeds/bpi_feed.xml"
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
 
 
 class BpifranceScrapper(WebScrapper):
     """
     Classe pour scrapper les données de BpiFrance - appel à projets.
+
+    Reads the public listing page (``?page=N``). No cookie or expiring Drupal token is
+    needed, unlike the AJAX view endpoint this scraper used to call.
     """
 
-    def __init__(self):
+    ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+
+    def __init__(self, feed_path=FEED_PATH):
         super().__init__(
-            base_url="https://www.bpifrance.fr/views/ajax?_wrapper_format=drupal_ajax&labels=All&view_name=events_before_end_date&view_display_id=events_finishing_more_week&view_args=496&view_path=%2Fnode%2F7620&view_base_path=&view_dom_id=de2b6579af442525efdb3720e2433d578ae6af46c8d2cb9812d17facde4592ff&pager_element=0&_drupal_ajax=1&ajax_page_state%5Btheme%5D=bpi_main&ajax_page_state%5Btheme_token%5D=vUo2YdcgaSQx1XGJHIa_CX496Ili2qa2-fmRJpfpgV8&ajax_page_state%5Blibraries%5D=eJxtztsOwjAIBuAXqusjNXTFDkcPFqrOp3fuYotxN-TnCxA8qmJz-KpFMLgr8dqKha7FSfeJ1PjzkYgZG7DxlRzDe3GYlXSxCShv-A02cvHAFxkbVZV_14UpR1OhQWxQJ7Gh9Qo8HDL0XLtnkgmDuXca53Vltns6M0d5_VwUlERp3K8eYmQRxWQ9CJoH4VPsVge4wesHUgmd8QPX0HW2",
-            # base_url="https://www.bpifrance.fr/views/ajax?_wrapper_format=drupal_ajax",
+            base_url="https://www.bpifrance.fr/nos-appels-a-projets-concours",
             host="https://www.bpifrance.fr",
             feed_title="BPI - Appels à projets & concours",
             feed_author="Bpifrance",
             feed_link="https://www.bpifrance.fr/nos-appels-a-projets-concours",
         )
+        self.feed_path = feed_path
 
     def scrapPage(self, pageNumber, verbose=False):
-        payload = {}
-
-        headers = {
-            "accept": "application/json, text/javascript, */*; q=0.01",
-            "accept-language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "cache-control": "no-cache",
-            "cookie": "_hjSessionUser_1857115=eyJpZCI6IjcxMDBmYTlkLWY3YWQtNWE0MC05ZDZkLTFjODJiNzU2MmY2NCIsImNyZWF0ZWQiOjE3MDE2OTk5MDg4ODEsImV4aXN0aW5nIjp0cnVlfQ==; tCdebugLib=1; TCPID=12455955114162466917; TC_PRIVACY=0%40017%7C404%7C3480%40277%2C279%2C280%2C281%2C282%2C283%2C284%2C287%2C288%2C289%2C302%2C303%2C304%2C309%40240%401716537312946%2C1716537312946%2C1732089312946%40; TC_PRIVACY_CENTER=277%2C279%2C280%2C281%2C282%2C283%2C284%2C287%2C288%2C289%2C302%2C303%2C304%2C309; _pk_id.1.0856=e81da058ea127a2e.1716537319.; _pk_id.2.0856=6a88671d60ca1dc3.1716537319.; _mr_id=6a88671d60ca1dc3",  # noqa: E501
-            "pragma": "no-cache",
-            "priority": "u=1, i",
-            "referer": "https://www.bpifrance.fr/nos-appels-a-projets-concours",
-            "sec-ch-ua": '"Chromium";v="128", "Not;A=Brand";v="24", "Google Chrome";v="128"',
-            "sec-ch-ua-mobile": "?0",
-            "sec-ch-ua-platform": '"macOS"',
-            "sec-fetch-dest": "empty",
-            "sec-fetch-mode": "cors",
-            "sec-fetch-site": "same-origin",
-            "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",  # noqa: E501
-            "x-requested-with": "XMLHttpRequest",
-        }
-
-        paginated_url = f"{self.base_url}&page={pageNumber}"
-
-        page = requests.post(paginated_url, headers=headers, data=payload)
-        json = page.json()
-        content = next(x for x in json if "method" in x and x["method"] == "replaceWith")
+        page = requests.get(
+            self.base_url,
+            params={"page": pageNumber},
+            headers={"user-agent": USER_AGENT, "accept-language": "fr-FR,fr;q=0.9"},
+            timeout=30,
+        )
+        # Fail loudly (403, 5xx...) instead of silently producing an empty feed.
+        page.raise_for_status()
+        soup = BeautifulSoup(page.content, "html.parser")
         scraps = []
-        if "data" in content:
-            soup = BeautifulSoup(content["data"], "html.parser")
-            articles = self.get_articles(soup)
-            for article in articles:
-                # title and link
-                parsed_title_and_link = self.get_article_title_and_link(article=article)
-                if parsed_title_and_link is None:
-                    # Malformed card (no usable <a href>): skip it instead of
-                    # aborting the whole page.
-                    continue
-                title, link = parsed_title_and_link
-                # date
-                start_date = self.get_start_date(article=article)
-                # type
-                type = self.get_article_type(article=article)
+        for article in self.get_articles(soup):
+            parsed_title_and_link = self.get_article_title_and_link(article=article)
+            if parsed_title_and_link is None:
+                # Malformed card (no usable <a href>): skip it instead of
+                # aborting the whole page.
+                continue
+            title, link = parsed_title_and_link
+            start_date = self.get_start_date(article=article)
+            type = self.get_article_type(article=article)
+            content = self.get_article_content(article=article)
+            description = f"[{type}][{start_date}]\n{content}"
 
-                # content
-                content = self.get_article_content(article=article)
-
-                # generate description
-                description = f"[{type}][{start_date}]\n{content}"
-
-                scraps.append(
-                    {
-                        "title": unescape(title),
-                        "link": link,
-                        "content": unescape(content),
-                        "description": unescape(description),
-                        "date": start_date,
-                        "type": type,
-                        "content_class": "body-content",
-                    }
-                )
+            scraps.append(
+                {
+                    "title": unescape(title),
+                    "link": link,
+                    "content": unescape(content),
+                    "description": unescape(description),
+                    "date": start_date,
+                    "type": type,
+                    "content_class": "body-content",
+                }
+            )
         if verbose:
             print(f"{len(scraps)} posts extracted on page {pageNumber}")
         return scraps
+
+    def scrapPages(self, verbose=False, max_pages=50):
+        """Scrape the listing, dating each item by when it first appeared in the feed.
+
+        The site exposes no publication date, only the call's start date, which is often
+        years old: a feed dated by it never looks "new" to a reader. We keep the date an
+        item was first seen, recovered from the previous feed file.
+        """
+        posts = super().scrapPages(verbose=verbose, max_pages=max_pages)
+        first_seen = self.load_first_seen(self.feed_path)
+        now = datetime.datetime.now(datetime.UTC)
+        for post in posts:
+            post["date"] = first_seen.get(post["link"], now)
+        return posts
+
+    @classmethod
+    def load_first_seen(cls, feed_path) -> dict[str, datetime.datetime]:
+        """Map each link of the previous Atom feed to its published date ({} if unreadable)."""
+        try:
+            root = ET.parse(feed_path).getroot()
+        except (OSError, ET.ParseError):
+            return {}
+        seen: dict[str, datetime.datetime] = {}
+        for entry in root.findall("atom:entry", cls.ATOM_NS):
+            link = entry.find("atom:link", cls.ATOM_NS)
+            published = entry.find("atom:published", cls.ATOM_NS)
+            href = link.get("href") if link is not None else None
+            if not href or published is None or not published.text:
+                continue
+            try:
+                seen[href] = datetime.datetime.fromisoformat(published.text)
+            except ValueError:
+                continue
+        return seen
 
     def get_articles(self, content: BeautifulSoup):
         return content.select(".article-card")

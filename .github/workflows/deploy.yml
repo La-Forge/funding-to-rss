@@ -29,5 +29,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/la-forge/bpi-to-rss:latest
-            ghcr.io/la-forge/bpi-to-rss:${{ github.sha }}
+            ghcr.io/la-forge/funding-to-rss:latest
+            ghcr.io/la-forge/funding-to-rss:${{ github.sha }}

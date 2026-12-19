@@ -1,4 +1,4 @@
-# bpi-to-rss
+# funding-to-rss
 
 ## Dependencies 
 
@@ -9,7 +9,7 @@
 1. clone the git repository
 
 ```sh
-git clone git@github.com:La-Forge/bpi-to-rss.git
+git clone git@github.com:La-Forge/funding-to-rss.git
 ```
 
 2. install the dependencies
