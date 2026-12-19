@@ -55,8 +55,8 @@ class _FakeResponse:
         self.apparent_encoding = "utf-8"
         self.encoding = "utf-8"
 
-    def json(self):
-        return [{"method": "replaceWith", "data": BPI_CARDS}]
+    def raise_for_status(self):
+        pass
 
 
 def _make_web_scrapper():
@@ -86,7 +86,9 @@ def test_gnius_scrap_page_parses_teasers_and_skips_malformed(monkeypatch):
 
 
 def test_bpi_scrap_page_parses_cards_and_skips_card_without_link(monkeypatch):
-    monkeypatch.setattr(bpi_mod.requests, "post", lambda url, **kw: _FakeResponse())
+    monkeypatch.setattr(
+        bpi_mod.requests, "get", lambda url, **kw: _FakeResponse(BPI_CARDS.encode())
+    )
     scraps = BpifranceScrapper().scrapPage(pageNumber=0)
 
     assert len(scraps) == 1
@@ -132,3 +134,68 @@ def test_web_scrapper_full_content_falls_back_to_article(monkeypatch):
 def test_web_scrapper_full_content_empty_on_http_error(monkeypatch):
     monkeypatch.setattr(web_mod.requests, "get", lambda url, **kw: _FakeResponse(b"", 404))
     assert _make_web_scrapper().get_full_article_content("https://example.com/x", None) == ""
+
+
+def test_bpi_scrap_page_requests_plain_listing_without_cookie(monkeypatch):
+    seen = {}
+
+    def fake_get(url, **kw):
+        seen.update(url=url, **kw)
+        return _FakeResponse(BPI_CARDS.encode())
+
+    monkeypatch.setattr(bpi_mod.requests, "get", fake_get)
+    BpifranceScrapper().scrapPage(pageNumber=2)
+    assert seen["url"] == "https://www.bpifrance.fr/nos-appels-a-projets-concours"
+    assert seen["params"] == {"page": 2}
+    assert "cookie" not in {k.lower() for k in seen["headers"]}
+
+
+def test_bpi_scrap_page_raises_on_http_error(monkeypatch):
+    import pytest
+    import requests
+
+    class Forbidden(_FakeResponse):
+        def raise_for_status(self):
+            raise requests.HTTPError("403")
+
+    monkeypatch.setattr(bpi_mod.requests, "get", lambda url, **kw: Forbidden(b"", 403))
+    with pytest.raises(requests.HTTPError):
+        BpifranceScrapper().scrapPage(pageNumber=0)
+
+
+PREVIOUS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://www.bpifrance.fr/node/1</id>
+    <link href="https://www.bpifrance.fr/node/1" rel="alternate"/>
+    <published>2026-02-01T08:00:00+00:00</published>
+  </entry>
+</feed>
+"""
+
+
+def test_bpi_dates_items_by_first_appearance(monkeypatch, tmp_path):
+    feed = tmp_path / "bpi_feed.xml"
+    feed.write_text(PREVIOUS_FEED, encoding="utf-8")
+    cards = BPI_CARDS + BPI_CARDS.replace("/node/1", "/node/2").replace(
+        "Appel a projets", "Nouveau"
+    )
+    pages = {0: cards.encode()}
+    monkeypatch.setattr(
+        bpi_mod.requests,
+        "get",
+        lambda url, **kw: _FakeResponse(pages.get(kw["params"]["page"], b"")),
+    )
+    posts = BpifranceScrapper(feed_path=str(feed)).scrapPages()
+    by_link = {p["link"]: p for p in posts}
+    # already in the previous feed: keeps the date it was first seen
+    assert by_link["https://www.bpifrance.fr/node/1"]["date"].isoformat().startswith("2026-02-01")
+    # brand new: dated now, not by its (older) start date
+    assert (
+        datetime.now(by_link["https://www.bpifrance.fr/node/2"]["date"].tzinfo)
+        - by_link["https://www.bpifrance.fr/node/2"]["date"]
+    ).total_seconds() < 60
+
+
+def test_bpi_first_seen_empty_when_no_previous_feed(tmp_path):
+    assert BpifranceScrapper.load_first_seen(tmp_path / "missing.xml") == {}
