@@ -24,6 +24,7 @@ class ProjetsAchatScrapper(APIScrapper):
         )
         self.limit_per_request = 100
         self._siren_cache = {}
+        self.expected_count = None
 
     def get_entity_name_from_siren(self, siren):
         """
@@ -61,47 +62,35 @@ class ProjetsAchatScrapper(APIScrapper):
 
     def scrapPages(self, verbose=False):
         """
-        Récupère tous les enregistrements en gérant la pagination (limit/offset).
+        Fetch the whole dataset, newest first.
+
+        The paginated ``/records`` endpoint hard-caps ``offset + limit`` at 10 000, and the
+        dataset is larger, so the tail (and any newly published rows) would silently be lost.
+        The ``/exports/json`` endpoint has no such ceiling.
         """
-        all_records = []
-        offset = 0
-
-        while True:
-            params = {
-                "limit": self.limit_per_request,
-                "offset": offset,
-            }
-
-            response = requests.get(self.base_url, params=params)
-            if response.status_code == 400:
-                # The API rejects requests once offset exceeds its hard pagination ceiling.
-                if verbose:
-                    print(f"Offset {offset} rejected by API (400), stopping pagination.")
-                break
-            response.raise_for_status()
-            data = response.json()
-
-            current_records = data.get("results", [])
-            all_records.extend(current_records)
-
-            if verbose:
-                print(f"Total cumulé après offset {offset}: {len(all_records)}")
-
-            if verbose:
-                print(f"Page offset={offset} : {len(current_records)} enregistrements")
-
-            if len(current_records) < self.limit_per_request:
-                break
-
-            total_count = data.get("total_count")
-            offset += self.limit_per_request
-            if total_count is not None and offset >= total_count:
-                break
+        export_url = self.base_url.removesuffix("/records") + "/exports/json"
+        response = requests.get(
+            export_url,
+            params={"order_by": "date_previsionnelle_de_publication desc"},
+            timeout=120,
+        )
+        response.raise_for_status()
+        all_records = response.json()
+        self.expected_count = self.get_total_count()
 
         if verbose:
-            print(f"Total récupéré : {len(all_records)}")
+            print(f"Total récupéré : {len(all_records)} (attendu : {self.expected_count})")
 
         return self.format_articles(all_records)
+
+    def get_total_count(self):
+        """Dataset size as announced by the API, or None if it cannot be read."""
+        try:
+            resp = requests.get(self.base_url, params={"limit": 1}, timeout=30)
+            resp.raise_for_status()
+            return resp.json().get("total_count")
+        except (requests.RequestException, ValueError):
+            return None
 
     def format_articles(self, data):
         """

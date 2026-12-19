@@ -95,3 +95,12 @@ def test_trim_history_keeps_bound():
     trimmed = trim_history(history, max_per_source=10)
     bpifrance = [e for e in trimmed if e["source"] == "bpifrance"]
     assert len(bpifrance) == 10
+
+
+def test_evaluate_coverage_flags_truncation():
+    from monitoring.scrape_health import evaluate_coverage
+
+    alerts = evaluate_coverage("projetachat", 10000, 10072)
+    assert alerts and alerts[0]["level"] == "critical"
+    assert evaluate_coverage("projetachat", 10072, 10072) == []
+    assert evaluate_coverage("projetachat", 10, None) == []
