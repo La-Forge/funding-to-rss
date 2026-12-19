@@ -116,6 +116,6 @@ parentheses, dangling `OR`, unterminated quote...) returns HTTP 400 with an expl
 empty feed. A query matching nothing returns a valid Atom feed with 0 entries. Entry ids are
 never rewritten, so they are the same with or without a filter.
 
-Example: `https://fundings.la-forge.dev/projet-achat?q=(IA OR "intelligence artificielle") AND données`
+Example: `https://funding.la-forge.dev/projet-achat?q=(IA OR "intelligence artificielle") AND données`
 
 The engine lives in `feed_search.py`.
