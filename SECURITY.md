@@ -37,7 +37,7 @@ standalone builds), not into a Python package.
 | `pyproject.toml` + `uv.lock` packages | no OpenSSL binding at all | nothing to upgrade |
 | `.venv` interpreter — `uv`-managed CPython 3.13.2 | OpenSSL **3.0.16** (2025-02-11) | not affected by CVE-2026-95691 or CVE-2026-88823 (3.0 not listed); CVE-2026-107496 listed, but the CMS call is unreachable. Note OpenSSL 3.0 is out of free support, so 3.0.24 is premium-only anyway. |
 | Newest CPython 3.13 build installable today — 3.13.18 (python-build-standalone `20261124`) | OpenSSL **3.5.9** (2026-09-29) | the 3.5 line *is* listed for all three CVEs → upgrading the interpreter today does **not** fix them |
-| Docker image `ghcr.io/la-forge/bpi-to-rss` (`uv:0.13.10-alpine3.23-dhi` + `uv sync`) | uv 0.13.10 + Alpine 3.23 frozen by the tag; interpreter from `.python-version` (`3.13.18` → OpenSSL 3.5.9), same as dev/CI | 3.5 line is listed → bump `.python-version` once a build bundles OpenSSL >= 3.5.10 |
+| Docker image `ghcr.io/la-forge/funding-to-rss` (`uv:0.13.10-alpine3.23-dhi` + `uv sync`) | uv 0.13.10 + Alpine 3.23 frozen by the tag; interpreter from `.python-version` (`3.13.18` → OpenSSL 3.5.9), same as dev/CI | 3.5 line is listed → bump `.python-version` once a build bundles OpenSSL >= 3.5.10 |
 
 So the single component with a pending upgrade is **the CPython runtime that
 bundles OpenSSL**, and the target is a build carrying **OpenSSL >= 3.5.10**
@@ -73,7 +73,7 @@ or the paid customization tier.
 
    ```sh
    uv run python -c "import ssl; print(ssl.OPENSSL_VERSION)"
-   docker run --rm ghcr.io/la-forge/bpi-to-rss:latest \
+   docker run --rm ghcr.io/la-forge/funding-to-rss:latest \
      python -c "import ssl; print(ssl.OPENSSL_VERSION)"
    ```
 

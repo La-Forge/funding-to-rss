@@ -46,7 +46,7 @@ wheels = [
 ]
 
 [[package]]
-name = "bpi-to-rss"
+name = "funding-to-rss"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

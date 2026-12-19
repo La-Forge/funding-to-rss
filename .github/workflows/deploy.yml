@@ -23,11 +23,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The bpi-to-rss tags are the legacy name: keep them until the server pulls
+      # funding-to-rss, then delete them.
       - name: Build and push Docker image
         uses: docker/build-push-action@v7.3.0
         with:
           context: .
           push: true
           tags: |
+            ghcr.io/la-forge/funding-to-rss:latest
+            ghcr.io/la-forge/funding-to-rss:${{ github.sha }}
             ghcr.io/la-forge/bpi-to-rss:latest
             ghcr.io/la-forge/bpi-to-rss:${{ github.sha }}
