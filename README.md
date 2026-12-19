@@ -51,7 +51,7 @@ uv run pytest -x        # stop on first failure for debugging
 | `tests/test_web_scrapper.py` | URL normalisation, pagination loop, `max_pages` guard |
 | `tests/test_projetachat.py` | ProjetAchat API parsing, date handling, SIREN cache |
 | `tests/test_idf.py` | IDF API parsing, date conversion, pagination |
-| `tests/test_serve_feeds.py` | Feed filtering (`?q=`), accent-insensitive search, Atom/RSS |
+| `tests/test_serve_feeds.py` | Feed filtering (`?q=`): search syntax, accent-insensitive, Atom/RSS, HTTP 400 |
 | `tests/test_scrape_health.py` | Consistency-monitoring alert logic (offline, mocked) |
 | `tests/test_workflows.py` | GitHub Actions guard rails (parsed offline) |
 | `tests/test_tls_crypto_surface.py` | No reachable OpenSSL CMS/QUIC/AES-GCM-SIV surface (see `SECURITY.md`) |
@@ -94,8 +94,28 @@ uvx ty check                    # type checker (modern union syntax)
 ```
 
 
-## search for terms in Projet Achat
-You can now search for terms in the URL for the Projet Achat branch, by using the ?q='chosen terms' at the end of the URL. 
+## Searching a feed (`?q=`)
 
-Example : https://rss.la-forge.dev/projet-achat?q=intelligence artificielle in your broser. 
- 
+Every feed (`/bpi`, `/gnius`, `/idf`, `/projet-achat`) accepts a `q` parameter. The filtering
+is done server-side, so a subscriber only downloads the matching entries.
+
+| Syntax | Meaning |
+|---|---|
+| `intelligence artificielle` | several words are combined with AND (`AND` can be written out) |
+| `"intelligence artificielle"` | exact phrase |
+| `IA OR "intelligence artificielle"` | OR (upper case); AND binds tighter than OR |
+| `IA -formation` | exclude a word, phrase or group (`-"x y"`, `-(a OR b)`) |
+| `maint*` | words starting with `maint` |
+| `(a OR b) AND c` | parentheses group |
+| `title:solution`, `content:"x y"`, `title:(a OR b)` | restrict to the title or to the description/content (default: both) |
+
+Matching is on **whole words**, ignoring case, accents and a trailing plural `s`/`x`.
+Punctuation and apostrophes are separators: `IA` matches "d'IA" and "(IA)" but neither
+"HNIA" nor "SOCIAL". An empty or missing `q` returns the full feed. An invalid query (unbalanced
+parentheses, dangling `OR`, unterminated quote...) returns HTTP 400 with an explanation, never an
+empty feed. A query matching nothing returns a valid Atom feed with 0 entries. Entry ids are
+never rewritten, so they are the same with or without a filter.
+
+Example: `https://fundings.la-forge.dev/projet-achat?q=(IA OR "intelligence artificielle") AND données`
+
+The engine lives in `feed_search.py`.

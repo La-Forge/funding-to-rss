@@ -44,14 +44,6 @@ def test_normalize():
     assert sf._normalize("CAFÉ À Paris") == "cafe a paris"
 
 
-def test_tokenize_query():
-    assert sf._tokenize_query("intelligence artificielle") == [
-        "intelligence",
-        "artificielle",
-    ]
-    assert sf._tokenize_query("  ") == []
-
-
 def test_filter_atom_matches_all_words():
     out = sf.filter_feed_content(ATOM_FEED, "intelligence artificielle")
     root = ET.fromstring(out)
@@ -70,9 +62,12 @@ def test_filter_atom_accent_insensitive():
     assert len(entries) == 1
 
 
-def test_filter_atom_empty_result_returns_empty():
+def test_filter_atom_no_match_is_still_a_valid_feed():
     out = sf.filter_feed_content(ATOM_FEED, "introuvablexyz")
-    assert out == ""
+    root = ET.fromstring(out)
+    assert root.tag == ATOM_NS + "feed"
+    assert root.findall(ATOM_NS + "entry") == []
+    assert root.find(ATOM_NS + "title") is not None
 
 
 def test_filter_no_query_returns_original():
@@ -89,3 +84,170 @@ def test_filter_rss_matches():
     title_el = items[0].find("title")
     assert title_el is not None and title_el.text is not None
     assert "Intelligence artificielle" in title_el.text
+
+
+# --------------------------------------------------------------------- search syntax
+
+TITLES = {
+    "1": ("Développement IA pour analyse de données HYDRO", ""),
+    "2": ("Licences d'utilisation du logiciel WIKIT à base d'IA pour l'assistance MF2", ""),
+    "3": ("2025_HAB_Gants de combat IA, gants grand froid", ""),
+    "4": ("Maintenance préventive des installations HNIA Percy", ""),
+    "5": ("Nettoyage des locaux sociaux", "Un marché de SOCIAL"),
+    "6": ("Projet d'intelligence artificielle", "Traitement de données"),
+    "7": ("Formation à l'intelligence artificielle", ""),
+    "8": ("Travaux de voirie", "Une solution (IA) de gestion"),
+    "9": ("Marchés de maintenance", "Des prix et des marchés"),
+}
+
+
+def _feed(entries=TITLES):
+    body = "".join(
+        f"<entry><id>urn:{i}</id><title>{t}</title><summary>{c}</summary></entry>"
+        for i, (t, c) in entries.items()
+    )
+    return (
+        "<?xml version='1.0' encoding='UTF-8'?>"
+        f'<feed xmlns="http://www.w3.org/2005/Atom"><id>f</id><title>F</title>{body}</feed>'
+    )
+
+
+def _entry_id(entry: ET.Element) -> str:
+    el = entry.find(ATOM_NS + "id")
+    assert el is not None and el.text is not None
+    return el.text
+
+
+def _ids(q, feed=None):
+    out = sf.filter_feed_content(feed or _feed(), q)
+    return [
+        _entry_id(e).removeprefix("urn:") for e in ET.fromstring(out).findall(ATOM_NS + "entry")
+    ]
+
+
+def test_search_phrase_and_implicit_and():
+    assert _ids("intelligence artificielle") == ["6", "7"]
+    assert _ids('"intelligence artificielle"') == ["6", "7"]
+    # a phrase is contiguous, bare words are not
+    assert _ids('"artificielle intelligence"') == []
+    assert _ids("artificielle intelligence") == ["6", "7"]
+
+
+def test_search_or_is_a_union():
+    base = _ids("intelligence artificielle")
+    with_or = _ids("intelligence artificielle OR IA")
+    assert set(base) < set(with_or)
+    assert set(with_or) == {"1", "2", "3", "6", "7", "8"}
+
+
+def test_search_short_word_matches_whole_word_only():
+    ids = _ids("IA")
+    assert {"1", "2", "3", "8"} == set(ids)  # "d'IA", "IA,", "(IA)" match
+    assert "4" not in ids  # HNIA
+    assert "5" not in ids  # SOCIAL / sociaux
+
+
+def test_search_exclusion():
+    assert set(_ids("intelligence artificielle -formation")) == {"6"}
+    assert set(_ids("IA -formation -hydro")) == {"2", "3", "8"}
+    assert "4" in _ids("-formation")  # exclusion alone keeps the rest
+
+
+def test_search_groups_combine_or_and_and():
+    assert _ids('(IA OR "intelligence artificielle") AND données') == ["1", "6"]
+    # AND binds tighter than OR
+    assert set(_ids("hydro OR gants AND froid")) == {"1", "3"}
+
+
+def test_search_prefix():
+    assert set(_ids("maint*")) == {"4", "9"}
+    assert _ids("zzz*") == []
+
+
+def test_search_case_accents_and_plural_insensitive():
+    assert "9" in _ids("MARCHE")  # marchés
+    assert "9" in _ids("marches")
+    assert _ids("developpement") == ["1"]
+    assert "7" in _ids("formations")
+
+
+def test_search_fields():
+    assert _ids("title:solution") == []
+    assert _ids("content:solution") == ["8"]
+    assert set(_ids("title:(IA OR hydro)")) == {"1", "2", "3"}
+    assert _ids('content:"traitement de données"') == ["6"]
+    # no field: both title and content are searched
+    assert _ids("données") == ["1", "6"]
+
+
+def test_search_keeps_entries_untouched_and_ids_stable():
+    full = ET.fromstring(_feed())
+    filtered = ET.fromstring(sf.filter_feed_content(_feed(), "IA"))
+    by_id = {_entry_id(e): ET.tostring(e) for e in full.findall(ATOM_NS + "entry")}
+    kept = filtered.findall(ATOM_NS + "entry")
+    assert kept
+    for e in kept:
+        assert ET.tostring(e) == by_id[_entry_id(e)]
+
+
+def test_search_blank_query_returns_original():
+    assert sf.filter_feed_content(_feed(), "   ") == _feed()
+
+
+def test_search_output_is_valid_atom_with_default_namespace():
+    out = sf.filter_feed_content(_feed(), "hydro")
+    assert out.startswith("<?xml")
+    assert "<feed xmlns=" in out  # not ns0:feed
+
+
+def test_search_invalid_queries_raise():
+    import pytest
+
+    for bad in [
+        '"abc',
+        "(IA",
+        "IA)",
+        "IA OR",
+        "OR IA",
+        "IA OR OR x",
+        "()",
+        "-",
+        "- IA",
+        "***",
+        "title:",
+        "x" * 501,
+    ]:
+        with pytest.raises(sf.QuerySyntaxError):
+            sf.filter_feed_content(_feed(), bad)
+
+
+def test_search_lowercase_or_is_an_ordinary_word():
+    assert _ids("or") == []  # the French word, not an operator
+
+
+def test_get_feed_400_on_invalid_query_and_full_feed_on_blank():
+    resp = sf.get_feed(_feed(), q="(IA")
+    assert resp.status_code == 400
+    assert b"Invalid search query" in resp.body
+    for blank in (None, "", "  "):
+        ok = sf.get_feed(_feed(), q=blank)
+        assert ok.status_code == 200
+        assert ok.body.decode() == _feed()
+
+
+def test_get_feed_filters_with_utf8_and_encoded_spaces():
+    # FastAPI hands us the decoded value, so %20 and a plain space are the same query.
+    a = sf.get_feed(_feed(), q="intelligence artificielle OR IA")
+    assert a.status_code == 200
+    assert b"urn:1" in a.body and b"urn:6" in a.body and b"urn:4" not in a.body
+
+
+def test_rss_search_uses_same_engine():
+    out = sf.filter_feed_content(RSS_FEED, "title:intelligence OR autre")
+    assert len(_channel(out).findall("item")) == 2
+
+
+def _channel(xml: str) -> ET.Element:
+    channel = ET.fromstring(xml).find("channel")
+    assert channel is not None
+    return channel
