@@ -119,3 +119,12 @@ never rewritten, so they are the same with or without a filter.
 Example: `https://funding.la-forge.dev/projet-achat?q=(IA OR "intelligence artificielle") AND données`
 
 The engine lives in `feed_search.py`.
+
+## Health check (`/health`)
+
+`GET /health` reports whether the generated feeds are usable: for each feed, the age of its file
+and its entry count. It answers **HTTP 200** when every feed is fresh (default: written within
+8 hours, override with `FEED_MAX_AGE_HOURS`) and non-empty, and **HTTP 503** otherwise, with the
+problem per feed in the JSON body. Point an uptime monitor (e.g. an HTTP monitor in Uptime Kuma)
+at it: it catches a disabled or failing generation task, unwritable `feeds/` volume or a scraper
+that produced an empty feed, whatever the cause.

@@ -1,3 +1,6 @@
+import json
+import os
+import time
 import xml.etree.ElementTree as ET
 
 import uvicorn
@@ -40,6 +43,63 @@ def get_feed(feed_content, q: str | None = None):
             return Response(status_code=500, content="Internal Server Error: Could not filter feed")
     headers = {"Content-Type": "application/rss+xml; charset=utf-8"}
     return Response(content=feed_content, media_type="application/rss+xml", headers=headers)
+
+
+# A feed older than this is considered stale: the generation task runs every 4 hours, so
+# 8 hours tolerates one missed run before alerting.
+FEED_MAX_AGE_HOURS = float(os.environ.get("FEED_MAX_AGE_HOURS", "8"))
+
+FEED_FILES = {
+    "bpi": BPI_FEED_PATH,
+    "gnius": GNIUS_FEED_PATH,
+    "idf": IDF_FEED_PATH,
+    "projet-achat": PROJET_ACHAT_FEED_PATH,
+}
+
+
+def feed_health(now: float | None = None, max_age_hours: float | None = None) -> dict:
+    """Freshness and content check of every generated feed file.
+
+    A feed is healthy when its file exists, was written within ``max_age_hours`` and holds at
+    least one entry. The entry check matters because a failed scrape can still rewrite the
+    file as an empty feed, which would look fresh.
+    """
+    now = time.time() if now is None else now
+    limit = FEED_MAX_AGE_HOURS if max_age_hours is None else max_age_hours
+    feeds = {}
+    for name, path in FEED_FILES.items():
+        try:
+            age_hours = (now - os.stat(path).st_mtime) / 3600
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            feeds[name] = {"ok": False, "problem": f"unreadable: {e.strerror or e}"}
+            continue
+        entries = data.count(b"<entry>") + data.count(b"<item>")
+        problems = []
+        if age_hours > limit:
+            problems.append(f"stale: written {age_hours:.1f} h ago (max {limit:g} h)")
+        if entries == 0:
+            problems.append("no entries")
+        feeds[name] = {
+            "ok": not problems,
+            "age_hours": round(age_hours, 2),
+            "entries": entries,
+            **({"problem": "; ".join(problems)} if problems else {}),
+        }
+    return {"status": "ok" if all(f["ok"] for f in feeds.values()) else "unhealthy", "feeds": feeds}
+
+
+@app.get("/health", response_class=Response)
+async def get_health():
+    report = feed_health()
+    return Response(
+        content=json.dumps(report, indent=2),
+        status_code=200 if report["status"] == "ok" else 503,
+        media_type="application/json",
+        # Always fresh for a monitor, never cached by a proxy.
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/bpi", response_class=Response)

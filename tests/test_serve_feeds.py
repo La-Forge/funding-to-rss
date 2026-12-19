@@ -251,3 +251,82 @@ def _channel(xml: str) -> ET.Element:
     channel = ET.fromstring(xml).find("channel")
     assert channel is not None
     return channel
+
+
+# --------------------------------------------------------------------- /health
+
+
+def _health_setup(monkeypatch, tmp_path, *, age_hours=1.0, content=None):
+    import os
+    import time
+
+    content = _feed() if content is None else content
+    files = {}
+    for name in ("bpi", "gnius", "idf", "projet-achat"):
+        path = tmp_path / f"{name}.xml"
+        path.write_text(content, encoding="utf-8")
+        mtime = time.time() - age_hours * 3600
+        os.utime(path, (mtime, mtime))
+        files[name] = str(path)
+    monkeypatch.setattr(sf, "FEED_FILES", files)
+    return files
+
+
+def test_health_ok_when_all_feeds_fresh_and_non_empty(monkeypatch, tmp_path):
+    _health_setup(monkeypatch, tmp_path, age_hours=1)
+    report = sf.feed_health()
+    assert report["status"] == "ok"
+    assert all(f["ok"] and f["entries"] == len(TITLES) for f in report["feeds"].values())
+
+
+def test_health_flags_a_stale_feed(monkeypatch, tmp_path):
+    files = _health_setup(monkeypatch, tmp_path, age_hours=1)
+    import os
+    import time
+
+    old = time.time() - 30 * 3600
+    os.utime(files["idf"], (old, old))
+    report = sf.feed_health()
+    assert report["status"] == "unhealthy"
+    assert report["feeds"]["idf"]["ok"] is False
+    assert "stale" in report["feeds"]["idf"]["problem"]
+    assert report["feeds"]["bpi"]["ok"] is True
+
+
+def test_health_flags_an_empty_feed_even_if_fresh(monkeypatch, tmp_path):
+    empty = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><id>x</id></feed>'
+    _health_setup(monkeypatch, tmp_path, age_hours=0.1, content=empty)
+    report = sf.feed_health()
+    assert report["status"] == "unhealthy"
+    assert "no entries" in report["feeds"]["bpi"]["problem"]
+
+
+def test_health_flags_a_missing_file(monkeypatch, tmp_path):
+    files = _health_setup(monkeypatch, tmp_path)
+    import os
+
+    os.remove(files["gnius"])
+    report = sf.feed_health()
+    assert report["status"] == "unhealthy"
+    assert "unreadable" in report["feeds"]["gnius"]["problem"]
+
+
+def test_health_threshold_is_configurable(monkeypatch, tmp_path):
+    _health_setup(monkeypatch, tmp_path, age_hours=5)
+    assert sf.feed_health(max_age_hours=8)["status"] == "ok"
+    assert sf.feed_health(max_age_hours=4)["status"] == "unhealthy"
+
+
+def test_health_route_returns_503_when_unhealthy(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    _health_setup(monkeypatch, tmp_path, age_hours=1)
+    ok = asyncio.run(sf.get_health())
+    assert ok.status_code == 200 and json.loads(ok.body)["status"] == "ok"
+
+    _health_setup(monkeypatch, tmp_path, age_hours=100)
+    bad = asyncio.run(sf.get_health())
+    assert bad.status_code == 503
+    assert bad.headers["cache-control"] == "no-store"
+    assert json.loads(bad.body)["status"] == "unhealthy"
